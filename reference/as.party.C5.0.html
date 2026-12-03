@@ -98,6 +98,12 @@ no outcome data and is a plain <code>party</code> object.</p></dd>
 applicable". Data that come from R never take that branch (a missing
 value is passed down all of the branches by <code><a href="https://rdrr.io/r/stats/predict.html" class="external-link">predict()</a></code>), so it is not
 included in the <code>party</code> object.</p>
+<p>C5.0 compares numeric values to a split point after they are rounded to
+single precision. The split points in the <code>party</code> object are the ones that
+C5.0 prints, unless a value in the data is so close to a split point that
+the rounding changes its branch; that split then has a slightly larger
+split point (e.g., 206.0000076 and not 206) so that the data are in the
+same nodes as with <code><a href="https://rdrr.io/r/stats/predict.html" class="external-link">predict()</a></code>.</p>
     </div>
 
   </div>
