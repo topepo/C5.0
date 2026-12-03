@@ -1,5 +1,11 @@
 # C50 (development version)
 
+* `as.party()` (and thus `plot()`) now reads the tree from the saved model and not from the printed output. This fixes models that could not be converted: ones with ordered factors (the conversion did not finish), with character predictors (rows were put in the wrong nodes), and with predictor names or factor levels that have spaces or punctuation such as `:`, `{`, or `}`. Numeric splits now send each value down the same branch as `predict()` does; before, a few values at a split point could go to the other branch since the printed split points are rounded.
+
+* `as.party()` gains a `data` argument to supply the predictors (and, for models fit with a formula, the outcome). It is for models whose training set can no longer be found from the model call, such as models that were fit inside of a function.
+
+* `as.party()` now gives clear errors for rule-based models and for a `trial` that is not a whole number that is zero or larger.
+
 # C50 1.0.1
 
 * Fixed undefined behavior in the C code when a rule-based model is fit to an outcome with one level. The cost of a rule set was computed with an invalid value and converted to an integer outside its range, which the CRAN sanitizer checks reported (#73).
