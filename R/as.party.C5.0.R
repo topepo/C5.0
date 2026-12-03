@@ -139,6 +139,13 @@ c50_model_frame <- function(object) {
 #' applicable". Data that come from R never take that branch (a missing
 #' value is passed down all of the branches by `predict()`), so it is not
 #' included in the `party` object.
+#'
+#' C5.0 compares numeric values to a split point after they are rounded to
+#' single precision. The split points in the `party` object are the ones that
+#' C5.0 prints, unless a value in the data is so close to a split point that
+#' the rounding changes its branch; that split then has a slightly larger
+#' split point (e.g., 206.0000076 and not 206) so that the data are in the
+#' same nodes as with `predict()`.
 #' @keywords internal
 #' @method as.party C5.0
 #' @export
@@ -186,7 +193,7 @@ as.party.C5.0 <- function(obj, trial = 0, data = NULL, ...) {
     dat$x[[j]] <- factor(as.character(dat$x[[j]]), levels = lvls[[j]])
   }
 
-  pn <- c50_party_node(nodes, rows[1], obj$predictors, lvls, error_call)
+  pn <- c50_party_node(nodes, rows[1], dat$x, lvls, error_call)
   pn <- as.partynode(pn$node, from = 1L)
 
   fitted <- data.frame(
@@ -336,7 +343,22 @@ c50_cut_break <- function(cut) {
   cut + 2^(exponent - 24)
 }
 
-# Convert the node in `row` and the nodes below it.
+# The break to use for a numeric split: the cut point as C5.0 prints it when
+# that sends every value in `values` down the same branch as the exact break
+# does, and the exact break otherwise. The exact break has digits that are
+# not in the printed cut point (e.g. 206.0000076 for a cut point of 206), so
+# it is only used when it is needed.
+c50_split_break <- function(cut, values) {
+  exact <- c50_cut_break(cut)
+  values <- values[!is.na(values)]
+  if (identical(values <= cut, values <= exact)) {
+    return(cut)
+  }
+  exact
+}
+
+# Convert the node in `row` and the nodes below it. `x` has the predictors,
+# in the order of the model.
 #
 # The first branch of a numeric split and of a split with one branch per
 # level is for "not applicable" values, and so is a group of levels that has
@@ -344,7 +366,7 @@ c50_cut_break <- function(cut) {
 # dropped; see the details of `?as.party.C5.0`.
 #
 # Returns the node and the row of the next node that is not below it.
-c50_party_node <- function(nodes, row, predictors, lvls, call) {
+c50_party_node <- function(nodes, row, x, lvls, call) {
   forks <- nodes$forks[row]
   next_row <- row + 1L
   if (forks == 0L) {
@@ -353,13 +375,13 @@ c50_party_node <- function(nodes, row, predictors, lvls, call) {
 
   kids <- vector("list", forks)
   for (i in seq_len(forks)) {
-    kid <- c50_party_node(nodes, next_row, predictors, lvls, call)
+    kid <- c50_party_node(nodes, next_row, x, lvls, call)
     kids[[i]] <- kid$node
     next_row <- kid$next_row
   }
 
   att <- nodes$att[row]
-  varid <- match(att, predictors)
+  varid <- match(att, names(x))
   if (is.na(varid)) {
     cli_abort(
       "The tree splits on {.val {att}}, which is not a predictor.",
@@ -372,7 +394,7 @@ c50_party_node <- function(nodes, row, predictors, lvls, call) {
     keep <- c(forks - 1L, forks)
     split <- partysplit(
       varid,
-      breaks = c50_cut_break(nodes$cut[row]),
+      breaks = c50_split_break(nodes$cut[row], x[[varid]]),
       right = TRUE
     )
   } else {

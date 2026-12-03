@@ -33,5 +33,12 @@ Each split of a C5.0 tree has a branch for values that are "not
 applicable". Data that come from R never take that branch (a missing
 value is passed down all of the branches by \code{predict()}), so it is not
 included in the \code{party} object.
+
+C5.0 compares numeric values to a split point after they are rounded to
+single precision. The split points in the \code{party} object are the ones that
+C5.0 prints, unless a value in the data is so close to a split point that
+the rounding changes its branch; that split then has a slightly larger
+split point (e.g., 206.0000076 and not 206) so that the data are in the
+same nodes as with \code{predict()}.
 }
 \keyword{internal}
