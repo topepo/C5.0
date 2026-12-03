@@ -783,6 +783,8 @@ Condition InCondition(void);
 int ReadProp(char *Delim);
 String RemoveQuotes(String S);
 Set MakeSubset(Attribute Att);
+DiscrValue WhichAttVal(String Name, Attribute Att);
+void RestoreNASubset(Tree T);
 void StreamIn(String S, int n);
 
 /* update.c (Unix) or winmain.c (WIN32) */

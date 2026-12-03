@@ -318,3 +318,35 @@ test_that("predict works with model trained using fuzzyThreshold", {
   expect_s3_class(pred_class, "factor")
   expect_true(is.matrix(pred_prob))
 })
+
+test_that("predict uses a factor level named N/A as a level", {
+  plain <- make_tree_data()
+  levels(plain$f1)[1] <- "first"
+  levels(plain$f2)[3] <- "last"
+  odd <- plain
+  levels(odd$f1)[1] <- "N/A"
+  levels(odd$f2)[3] <- "N/A"
+
+  fit_args <- list(
+    list(),
+    list(control = C5.0Control(subset = FALSE)),
+    list(rules = TRUE),
+    list(trials = 3)
+  )
+  for (args in fit_args) {
+    fit_plain <- do.call(C5.0, c(list(y ~ ., data = plain), args))
+    fit_odd <- do.call(C5.0, c(list(y ~ ., data = odd), args))
+    expect_identical(
+      predict(fit_odd, odd, type = "prob"),
+      predict(fit_plain, plain, type = "prob")
+    )
+  }
+
+  # A split on an ordered factor has a branch for the "not applicable" value
+  plain$f1 <- factor(plain$f1, ordered = TRUE)
+  odd$f1 <- factor(odd$f1, ordered = TRUE)
+  expect_identical(
+    predict(C5.0(y ~ ., data = odd), odd, type = "prob"),
+    predict(C5.0(y ~ ., data = plain), plain, type = "prob")
+  )
+})

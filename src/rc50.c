@@ -46,6 +46,15 @@
 
 void (*LoadTestData)(void) = Nil;
 
+/*  The attributes of an R fit (rdata.c) can have a level that is itself
+    named "N/A".  It is a value like any other, and it is written to the
+    model text in the same way as the "not applicable" value, so the
+    reader in modelfiles.c has to tell them apart.  This is false for
+    attributes that are read from a .names file, where "N/A" in the data
+    always means "not applicable"; it is reset by initglobals().  */
+
+Boolean LiteralValues = binfalse;
+
 /*************************************************************************/
 /*                                                                       */
 /* The work of c50main() is split so that the R interface in  */
