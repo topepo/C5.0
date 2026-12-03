@@ -49,7 +49,9 @@ plot.C5.0 <- function(x, trial = 0, subtree = NULL, ...) {
   x <- as.party(x, trial = trial)
   if (!is.null(subtree)) {
     if (subtree < 0 || subtree > length(x)) {
-      cli_abort("{.arg subtree} must be between 0 and {length(x)}, not {.val {subtree}}.")
+      cli_abort(
+        "{.arg subtree} must be between 0 and {length(x)}, not {.val {subtree}}."
+      )
     } else {
       x <- x[subtree]
     }
@@ -86,10 +88,10 @@ c50_model_frame <- function(object) {
   }
   mf$drop.unused.levels <- FALSE
   mf[[1L]] <- as.name("model.frame")
-  env <- if (!is.null(environment(object$Terms))) {
-    environment(object$Terms)
+  if (!is.null(environment(object$Terms))) {
+    env <- environment(object$Terms)
   } else {
-    parent.frame()
+    env <- parent.frame()
   }
   mf <- eval(mf, env)
 
@@ -115,384 +117,454 @@ c50_model_frame <- function(object) {
   return(dat)
 }
 
+
 #' Convert C5.0 object to party format
+#'
+#' The tree is read from the saved model (the `tree` element of the fit), so
+#' split values have the same precision as the ones used by `predict()`.
+#'
 #' @param obj A `C5.0` class object'
 #' @param trial An integer for the specific tree to plot.
+#' @param data An optional data frame with the predictors. It is used in place
+#'  of the training set, which is otherwise found by evaluating the model
+#'  call again. Use it when the training set is no longer available (e.g., the
+#'  model was fit inside of a function or was butchered). For models fit with
+#'  the formula method, the outcome is also used if `data` has it. Models fit
+#'  with `x` and `y` do not know the name of the outcome, so the result has
+#'  no outcome data and is a plain `party` object.
 #' @param ... Not currently used.
 #' @return A `party` object
+#' @details
+#' Each split of a C5.0 tree has a branch for values that are "not
+#' applicable". Data that come from R never take that branch (a missing
+#' value is passed down all of the branches by `predict()`), so it is not
+#' included in the `party` object.
+#'
+#' C5.0 compares numeric values to a split point after they are rounded to
+#' single precision. The split points in the `party` object are the ones that
+#' C5.0 prints, unless a value in the data is so close to a split point that
+#' the rounding changes its branch; that split then has a slightly larger
+#' split point (e.g., 206.0000076 and not 206) so that the data are in the
+#' same nodes as with `predict()`.
 #' @keywords internal
 #' @method as.party C5.0
 #' @export
 #' @export as.party.C5.0
-as.party.C5.0 <- function(obj, trial = 0, ...) {
-
+as.party.C5.0 <- function(obj, trial = 0, data = NULL, ...) {
   error_call <- rlang::current_env()
-  out <- strsplit(obj$output, "\n")[[1]]
-  out <- out[out != ""]
-  out <- out[grep("^\t", out, invert = TRUE)]
-  out <- out[grep("\\*\\*\\*", out, invert = TRUE)]
-  tr <- as.vector(obj$trials)[2]
-  if (tr > 1) {
-    if (trial > (tr - 1)) {
-      trial = tr - 1
-    }
 
-    iv1 <- match(paste("-----  Trial ", trial, ":  -----", sep = ""), out)
-    out <- out[grep("^\t", out, invert = TRUE)]
-    iv2 <- match(paste("-----  Trial ", trial + 1, ":  -----", sep = ""), out)
-    if (is.na(iv2)) {
-      iv2 <- grep("Evaluation on training data", out)
+  if (!identical(obj$rules, "")) {
+    cli_abort(
+      "Only tree models can be converted, not rule-based models.",
+      call = error_call
+    )
+  }
+  if (
+    !is.numeric(trial) ||
+      length(trial) != 1 ||
+      is.na(trial) ||
+      trial < 0 ||
+      trial != floor(trial)
+  ) {
+    cli_abort(
+      "{.arg trial} must be a whole number that is zero or larger, not
+       {.val {trial}}.",
+      call = error_call
+    )
+  }
+  num_trials <- as.vector(obj$trials)[2]
+  if (trial > num_trials - 1) {
+    trial <- num_trials - 1
+  }
+
+  nodes <- c50_tree_nodes(obj$tree)
+  rows <- which(nodes$tree == trial + 1)
+  if (length(rows) == 0) {
+    cli_abort(
+      "The tree for trial {trial} was not found in the model.",
+      call = error_call,
+      .internal = TRUE
+    )
+  }
+
+  dat <- c50_party_data(obj, data, call = error_call)
+  lvls <- c50_predictor_levels(obj, dat$x)
+  for (j in which(lengths(lvls) > 0)) {
+    dat$x[[j]] <- factor(as.character(dat$x[[j]]), levels = lvls[[j]])
+  }
+
+  pn <- c50_party_node(nodes, rows[1], dat$x, lvls, error_call)
+  pn <- as.partynode(pn$node, from = 1L)
+
+  fitted <- data.frame(
+    "(fitted)" = fitted_node(pn, data = dat$x),
+    check.names = FALSE
+  )
+  proto <- dat$x[0L, , drop = FALSE]
+  if (!is.null(dat$y)) {
+    fitted[["(response)"]] <- dat$y
+    proto[[dat$y_name]] <- dat$y[0L]
+  }
+  if (!is.null(dat$weights)) {
+    fitted[["(weights)"]] <- dat$weights
+    proto[["(weights)"]] <- dat$weights[0L]
+  }
+
+  res <- party(
+    pn,
+    data = proto,
+    fitted = fitted,
+    terms = dat$terms,
+    info = list(method = "C5.0")
+  )
+  if (!is.null(dat$y)) {
+    class(res) <- c("constparty", class(res))
+  }
+  res
+}
+
+# ------------------------------------------------------------------------------
+# The saved model
+#
+# The `tree` element of a fit is the text of the `.tree` file of the
+# command-line program (written by `OutTree()` in src/modelfiles.c). After two
+# header lines, there is one line per node with `key="value"` pairs:
+#
+#   type="2" class="b" freq="60,40" att="x1" forks="3" cut="0.5"
+#
+# * `type` is 0 for a terminal node, 1 for a split with one branch per level
+#   of a factor, 2 for a split of a numeric predictor at `cut`, and 3 for a
+#   split on groups of levels (one `elts="a","b"` group per branch).
+# * The nodes are in pre-order (a node, then each of its `forks` branches).
+#   Boosted models have one tree after another without a separator.
+# * A double quote or a backslash in a value has a backslash before it.
+#
+# The text can have many thousands of lines, so each field is taken from all
+# of the lines at once.
+
+c50_text_value <- '"((?:[^"\\\\]|\\\\.)*)"'
+
+c50_text_unescape <- function(x) {
+  gsub("\\\\(.)", "\\1", x, perl = TRUE)
+}
+
+# The value of `key` for each line (NA when the line does not have it)
+c50_text_field <- function(lines, key) {
+  pattern <- paste0("(?:^| )", key, "=", c50_text_value)
+  m <- regexpr(pattern, lines, perl = TRUE)
+  start <- attr(m, "capture.start")[, 1]
+  stop <- start + attr(m, "capture.length")[, 1] - 1L
+  res <- c50_text_unescape(substring(lines, start, stop))
+  res[m < 0] <- NA_character_
+  res
+}
+
+# The groups of factor levels for each line: a list with one character vector
+# per `elts` group, or NULL for lines without them.
+c50_text_elts <- function(lines) {
+  res <- vector("list", length(lines))
+  has_elts <- grepl('elts="', lines, fixed = TRUE)
+  if (!any(has_elts)) {
+    return(res)
+  }
+
+  elts_lines <- lines[has_elts]
+  group_pattern <- paste0("elts=", c50_text_value, "(?:,", c50_text_value, ")*")
+  groups <- regmatches(
+    elts_lines,
+    gregexpr(group_pattern, elts_lines, perl = TRUE)
+  )
+  flat <- unlist(groups)
+  values <- regmatches(flat, gregexpr(c50_text_value, flat, perl = TRUE))
+  values <- lapply(values, function(x) {
+    c50_text_unescape(substring(x, 2L, nchar(x) - 1L))
+  })
+  line_id <- rep(seq_along(groups), lengths(groups))
+  line_id <- factor(line_id, levels = seq_along(groups))
+  res[has_elts] <- unname(split(values, line_id))
+  res
+}
+
+# The tree that each node is in. A tree ends when all of the branches of its
+# splits have their nodes.
+c50_tree_index <- function(forks) {
+  res <- integer(length(forks))
+  open <- 0L
+  current <- 0L
+  for (i in seq_along(forks)) {
+    if (open == 0L) {
+      current <- current + 1L
+      open <- 1L
     }
-    out <- out[(iv1 + 2):(iv2 - 1)]
+    res[i] <- current
+    open <- open - 1L + forks[i]
+  }
+  res
+}
+
+# The nodes of all of the trees, as a list of vectors with one element per
+# node. `forks` is zero for terminal nodes.
+c50_tree_nodes <- function(tree_text) {
+  lines <- strsplit(tree_text, "\n", fixed = TRUE)[[1]]
+  lines <- lines[startsWith(lines, "type=")]
+
+  type <- c50_text_field(lines, "type")
+  forks <- as.integer(c50_text_field(lines, "forks"))
+  forks[is.na(forks) | type == "0"] <- 0L
+
+  list(
+    type = type,
+    att = c50_text_field(lines, "att"),
+    forks = forks,
+    cut = as.numeric(c50_text_field(lines, "cut")),
+    elts = c50_text_elts(lines),
+    tree = c50_tree_index(forks)
+  )
+}
+
+# The break of a numeric split that sends each value down the same branch as
+# `predict()` does.
+#
+# The C code stores the predictors and the cut point with single precision
+# (`ContValue` in src/defns.h). A value goes to the lower branch when it is
+# not above the cut point after it is rounded to single precision. That is
+# the same as a comparison of the original (double precision) value to the
+# halfway point between the cut point and the next single precision number.
+c50_cut_break <- function(cut) {
+  cut <- readBin(writeBin(cut, raw(), size = 4L), "numeric", size = 4L)
+  if (cut == 0 || !is.finite(cut)) {
+    return(cut)
+  }
+  exponent <- floor(log2(abs(cut)))
+  if (cut < 0 && abs(cut) == 2^exponent) {
+    # The numbers above a negative power of two are closer together
+    exponent <- exponent - 1
+  }
+  cut + 2^(exponent - 24)
+}
+
+# The break to use for a numeric split: the cut point as C5.0 prints it when
+# that sends every value in `values` down the same branch as the exact break
+# does, and the exact break otherwise. The exact break has digits that are
+# not in the printed cut point (e.g. 206.0000076 for a cut point of 206), so
+# it is only used when it is needed.
+c50_split_break <- function(cut, values) {
+  exact <- c50_cut_break(cut)
+  values <- values[!is.na(values)]
+  if (identical(values <= cut, values <= exact)) {
+    return(cut)
+  }
+  exact
+}
+
+# Convert the node in `row` and the nodes below it. `x` has the predictors,
+# in the order of the model.
+#
+# The first branch of a numeric split and of a split with one branch per
+# level is for "not applicable" values, and so is a group of levels that has
+# no levels of the factor (it is written as "N/A"). These branches are
+# dropped; see the details of `?as.party.C5.0`.
+#
+# Returns the node and the row of the next node that is not below it.
+c50_party_node <- function(nodes, row, x, lvls, call) {
+  forks <- nodes$forks[row]
+  next_row <- row + 1L
+  if (forks == 0L) {
+    return(list(node = partynode(1L), next_row = next_row))
+  }
+
+  kids <- vector("list", forks)
+  for (i in seq_len(forks)) {
+    kid <- c50_party_node(nodes, next_row, x, lvls, call)
+    kids[[i]] <- kid$node
+    next_row <- kid$next_row
+  }
+
+  att <- nodes$att[row]
+  varid <- match(att, names(x))
+  if (is.na(varid)) {
+    cli_abort(
+      "The tree splits on {.val {att}}, which is not a predictor.",
+      call = call,
+      .internal = TRUE
+    )
+  }
+
+  if (nodes$type[row] == "2") {
+    keep <- c(forks - 1L, forks)
+    split <- partysplit(
+      varid,
+      breaks = c50_split_break(nodes$cut[row], x[[varid]]),
+      right = TRUE
+    )
   } else {
-    indx <- 1:which(out == "Decision tree:")
-    out <- out[-indx]
-    # Find end of tree structure at "Evaluation on training data"
-    eval_idx <- grep("Evaluation on training data", out)
-    if (length(eval_idx) > 0) {
-      out <- out[1:(eval_idx[1] - 1)]
+    att_lvls <- lvls[[varid]]
+    if (nodes$type[row] == "1") {
+      index <- seq_along(att_lvls) + 1L
     } else {
-      # Fallback: remove last 2 lines (legacy behavior)
-      l1 <- length(out)
-      out <- out[1:(l1 - 2)]
-    }
-  }
-  check1 <- cbind(grep("\\{", out), grep("\\}", out))
-  indv1 <- which(check1[, 1] != check1[, 2])
-  if (length(indv1) > 0) {
-    a17 <- check1[indv1, , drop = FALSE]
-    rml = NULL
-    for (j in 1:dim(a17)[1]) {
-      nterms = diff(a17[j, ])
-      vlaps = NULL
-      for (i in 1:nterms) {
-        iv37 <- out[a17[j, 1]:a17[j, 2]][-1][i]
-        if (i == nterms) {
-          vlap <- strsplit(iv37, ":")[[1]]
-          arv12 = gsub(" ", "", vlap[(length(vlap) - 1)][1])
-          if (is.na(match("", arv12))) {
-            vlap <- paste(arv12, vlap[length(vlap)], sep = ":")
-          } else {
-            vlap = vlap[length(vlap)]
-            vlap = gsub(" ", "", vlap)
-            vlap <- paste(vlap, ":", sep = "")
-          }
-        } else {
-          v1 <- strsplit(iv37, " ")[[1]]
-          vlap <- v1[length(v1)]
-        }
-        vlaps = paste(vlaps, vlap, sep = "")
+      groups <- nodes$elts[[row]]
+      index <- rep(NA_integer_, length(att_lvls))
+      for (i in seq_along(groups)) {
+        index[att_lvls %in% groups[[i]]] <- i
       }
-      vlap <- paste(out[a17[j, 1]], vlaps, sep = "")
-      out[a17[j, 1]] = vlap
-      pts <- unique(sort((a17[j, 1] + 1):a17[j, 2]))
-      rml = c(rml, pts)
     }
-    out = out[-rml]
-  }
-  indtrees <- grep("SubTree", out)
-
-  if (length(indtrees) > 0) {
-    while (length(indtrees) > 0) {
-      xval <-
-        t(sapply(1:length(indtrees), function(i) {
-          grep(paste("[S", i, "]", sep = ""), out, fixed = TRUE)
-        }))
-      end1 = length(out)
-      j = length(indtrees)
-      ind.x = xval[j, 1]
-      torb <- sapply(1:length(obj$predictors), function(i) {
-        v <- grep(obj$predictors[i], out[ind.x], fixed = TRUE)
-        if (length(v) < 1) {
-          v = 0
-        }
-        v
-      })
-      adj <- strsplit(out[ind.x], obj$pred[which(torb > 0)])[[1]][1]
-      ind.y <- xval[j, 2] + 1
-
-      stree <- paste(adj, out[ind.y:end1], sep = "    ")
-
-      out <- c(out[1:ind.x], stree, out[-c(1:ind.x, ind.y:end1)])
-      out <- out[-length(out)]
-      out[ind.x] = gsub(
-        paste(" \\[S", length(indtrees), "\\]", sep = ""),
-        "",
-        out[ind.x]
+    keep <- sort(unique(index))
+    if (length(att_lvls) == 0 || any(keep > forks)) {
+      cli_abort(
+        "The levels of {.val {att}} do not match the ones in the tree.",
+        call = call
       )
-      indtrees <- grep("SubTree", out)
     }
+    split <- partysplit(varid, index = match(index, keep))
   }
-  is.default <- !("Terms" %in% names(obj))
-  if (!is.default) {
-    mf <- c50_model_frame(obj)
+
+  kids <- kids[keep]
+  if (length(kids) == 1) {
+    return(list(node = kids[[1]], next_row = next_row))
+  }
+  list(node = partynode(1L, split = split, kids = kids), next_row = next_row)
+}
+
+# The levels of each predictor, in the order of `obj$predictors`: a character
+# vector for factor (or character) predictors and NULL for numeric ones.
+c50_predictor_levels <- function(obj, x) {
+  spec <- obj$spec
+  if (is.null(spec)) {
+    # Fits from versions before 1.0.0 do not have the spec
+    return(unname(lapply(x, levels)))
+  }
+  lvls <- spec$levels
+  lvls[!spec$discrete] <- list(NULL)
+  lvls
+}
+
+# The data for the party object: the predictors (`x`, with the columns in
+# the order of `obj$predictors`) and, when they are known, the outcome (`y`),
+# its name, and the case weights.
+c50_party_data <- function(obj, data, call) {
+  if (!is.null(data) && !is.data.frame(data)) {
+    cli_abort(
+      "{.arg data} must be a data frame, not {.obj_type_friendly {data}}.",
+      call = call
+    )
+  }
+  if (is.null(obj$Terms)) {
+    return(c50_party_data_default(obj, data, call))
+  }
+  c50_party_data_formula(obj, data, call)
+}
+
+c50_party_data_formula <- function(obj, data, call) {
+  term_info <- obj$Terms
+  y_name <- all.vars(attr(term_info, "predvars"))[attr(term_info, "response")]
+  num_x <- length(obj$predictors)
+  weights <- NULL
+
+  if (is.null(data)) {
+    mf <- c50_training_data(c50_model_frame(obj), call)
+    y <- mf[[y_name]]
+    weights <- mf[["(weights)"]]
+    x <- mf[seq_len(num_x)]
   } else {
-    xspot <- match("x", names(obj$call))[1]
-    yspot <- match("y", names(obj$call))[1]
-    wspot <- match("weights", names(obj$call))[1]
-    if (is.na(wspot)) {
-      mf <-
-        data.frame(
-          x = eval(parse(text = paste(obj$call)[xspot])),
-          y = eval(parse(text = paste(obj$call)[yspot]))
-        )
-      names(mf) <- c(obj$pred, "y")
-    } else {
-      mf <-
-        data.frame(
-          eval(parse(text = paste(obj$call)[xspot])),
-          eval(parse(text = paste(obj$call)[yspot])),
-          eval(parse(text = paste(obj$call)[wspot]))
-        )
-      ind1 <- length(names(mf)) - 1
-      ind2 <- length(names(mf))
-      names(mf) <- c(obj$pred, "y", "(weights)")
+    y_expr <- attr(term_info, "variables")[[attr(term_info, "response") + 1L]]
+    has_y <- all(all.vars(y_expr) %in% names(data))
+    data_terms <- term_info
+    if (!has_y) {
+      data_terms <- delete.response(term_info)
     }
+    missing_cols <- setdiff(all.vars(data_terms), names(data))
+    if (length(missing_cols) > 0) {
+      cli_abort(
+        "{.arg data} is missing column{?s} {.var {missing_cols}}.",
+        call = call
+      )
+    }
+    mf <- model.frame(
+      data_terms,
+      data,
+      na.action = na.omit,
+      xlev = obj$xlevels
+    )
+    y <- NULL
+    if (has_y) {
+      y <- model.response(mf)
+      mf <- mf[-1L]
+    }
+    x <- mf
   }
-  if (length(out) == 1) {
-    pn <- as.partynode(partynode(1L), from = 1L)
+
+  if (ncol(x) != num_x) {
+    cli_abort(
+      "The data have {ncol(x)} predictor column{?s} but the model has {num_x}.",
+      call = call
+    )
+  }
+  x <- as.data.frame(x)
+  names(x) <- obj$predictors
+  list(x = x, y = y, y_name = y_name, weights = weights, terms = term_info)
+}
+
+c50_party_data_default <- function(obj, data, call) {
+  y <- NULL
+  weights <- NULL
+  if (is.null(data)) {
+    # The call does not have an environment. The caller's frame is not used
+    # since it can have its own `x` (as `plot.C5.0()` does).
+    env <- globalenv()
+    x <- c50_training_data(eval(obj$call$x, env), call)
+    y <- c50_training_data(eval(obj$call$y, env), call)
+    if (!is.null(obj$call$weights)) {
+      weights <- c50_training_data(eval(obj$call$weights, env), call)
+    }
+    x <- as.data.frame(x, stringsAsFactors = FALSE)
+    if (ncol(x) != length(obj$predictors)) {
+      cli_abort(
+        "The data have {ncol(x)} predictor column{?s} but the model has
+         {length(obj$predictors)}.",
+        call = call
+      )
+    }
+    names(x) <- obj$predictors
   } else {
-    n.cat <- sapply(1:length(obj$pred), function(i) {
-      is.factor(mf[, obj$pred[i]])
-    })
-    adj.pred <- as.vector(sapply(obj$pred, function(i) {
-      gsub("`", "", i)
-    }))
-    f.mat <- lapply(1:length(out), function(i) {
-      valpred <- integer(0)
-      vec <- strsplit(out[i], ":")[[1]]
-      vec <- vec[vec != ""]
-      varp <- as.vector(sapply(adj.pred, function(j) {
-        ind <- grep(paste0(j, ' '), vec)
-        if (length(ind) == 0) {
-          return(-1)
-        }
-        return(ind)
-      }))
-      if (!any(varp > 0)) {
-        cli_abort("Variable match was not found.", call = error_call)
-      }
-      valpred <- as.vector(which(varp > 0))
-      valpred <- valpred[which.max(nchar(adj.pred[valpred]))]
-      a1 <- gsub(obj$pred[valpred], "", out[i])
-
-      if (n.cat[valpred]) {
-        ##process this
-        if (length(grep(" in \\{", a1)) > 0) {
-          vec <- a1
-          while (length(grep("^in", vec)) == 0) {
-            vec <- sub("^.", "", vec)
-          }
-          a2 <- sub("in \\{", "", vec)
-          if (length(grep(":", a2)) > 0) {
-            a2 <- strsplit(a2, "\\}:")
-            if (length(a2) > 2) {
-              cli_abort(
-                "The code currently does not work with factor levels or responses that have the symbol {.val \\}:} in them.",
-                call = error_call
-              )
-            }
-          } else {
-            a2 <- sub("\\}$", "", a2)
-          }
-
-          a2 <- a2[[1]][1]
-          a1 <- sub(a2, "X", vec)
-          a2 <- paste0("{", a2, "}", collapse = "")
-        } else {
-          vec <- a1
-          while (length(grep("^=", vec)) == 0) {
-            vec <- sub("^.", "", vec)
-          }
-
-          a2 <- sub("^= ", "", vec)
-          a2 <- strsplit(a2, ":")
-          if (length(a2) > 2) {
-            cli_abort(
-              "The code currently does not work with factor levels or responses that have the symbol {.val :} in them.",
-              call = error_call
-            )
-          }
-          a2 <- a2[[1]][1]
-          a1 <- sub(a2, "X", vec)
-        }
-      }
-      a1 <- strsplit(a1, " ")[[1]]
-      a1 <- gsub(":", "", a1)
-      a1 <- gsub("\\.\\.\\.", "", a1)
-      a1 <- a1[a1 != ""]
-      if (n.cat[valpred]) {
-        a1[2] <- a2
-      }
-      as.vector(c(adj.pred[valpred], a1))
-    })
-
-    indvars <- sapply(1:length(f.mat), function(i) {
-      v = match(obj$predictors, f.mat[[i]][1])
-      a1 <- which(!is.na(v))
-      if (length(a1) == 0) {
-        a1 = 0
-      }
-      a1
-    })
-    treestr <- sapply(1:length(out), function(i) {
-      avec = obj$predictors[indvars[i]]
-      avec = nchar(strsplit(out[[i]], avec)[[1]][1])
-      avec
-    })
-    treestr <- as.numeric(as.factor(treestr))
-
-    indclass <- sapply(1:length(f.mat), function(i) {
-      v <- match(obj$lev, f.mat[[i]][4])
-      if (any(!is.na(v))) {
-        which(!is.na(v))
-      } else {
-        NA
-      }
-    })
-    cuts <- sapply(1:length(f.mat), function(i) {
-      f.mat[[i]][3]
-    })
-    vars <-
-      sapply(1:length(f.mat), function(i) {
-        strsplit(f.mat[[i]][2], "=")[[1]][1]
-      })
-    xlevels <- list()
-    if (sum(n.cat) > 0) {
-      r1 = 1
-      for (i in 1:length(n.cat)) {
-        if (n.cat[i]) {
-          xlevels[[r1]] <- list(
-            varid = obj$pred[i],
-            lev = levels(mf[, obj$pred[i]])
-          )
-          r1 = r1 + 1
-        }
-      }
-    }
-
-    c5.split <-
-      function(i, j, r, k = NULL) {
-        ##i=variable, j=cuts, r=TRUE,xlevs
-        if (!n.cat[i]) {
-          partysplit(
-            varid = as.integer(i),
-            breaks = as.numeric(j[1]),
-            right = r,
-            info = k,
-            prob = NULL
-          )
-        } else {
-          ind1 <-
-            match(
-              obj$pred[i],
-              sapply(1:length(xlevels), function(i) {
-                xlevels[[i]]$varid
-              })
-            )
-          xlev <- xlevels[[ind1]]$lev
-          lj = length(j)
-          j <- gsub('[\\}\\{]', '', j)
-          a1s = sapply(j, function(i) strsplit(i, ","))
-          index = rep(NA, length(xlev))
-          for (i1 in 1:lj) {
-            index[match(a1s[[i1]], xlev)] = as.integer(i1)
-          }
-          partysplit(
-            varid = as.integer(i),
-            index = index,
-            info = k,
-            prob = NULL
-          )
-        }
-      }
-
-    c5.node <- function(tvec, vvec, bvec, vvars) {
-      if (length(tvec) == 1 | any(tvec < 0)) {
-        return(partynode(1L))
-      }
-      l <- list()
-      ind <- which(tvec == 1)
-      lind <- length(ind)
-      ind2 <- !vvars[ind[1]] == ">"
-
-      split1 <- c5.split(vvec[ind[1]], bvec[ind], TRUE)
-
-      for (i in 1:lind) {
-        str = ind[i]
-        if (i == lind) {
-          term = length(tvec)
-        } else {
-          term = ind[i + 1] - 1
-        }
-        val = ind[i]:term
-
-        l[[i]] = list(
-          tvec = tvec[val] - 1,
-          vec = vvec[val],
-          bvec = bvec[val],
-          vvars = vvars[val]
-        )
-      }
-      if (!ind2) {
-        tmp = l[[1]]
-        l[[1]] = l[[2]]
-        l[[2]] = tmp
-      }
-      partynode(
-        1L,
-        split = split1,
-        kids = lapply(1:length(l), function(i) {
-          i = l[[i]]
-          c5.node(i$tvec, i$vec, i$bvec, i$vvars)
-        })
+    missing_cols <- setdiff(obj$predictors, names(data))
+    if (length(missing_cols) > 0) {
+      cli_abort(
+        "{.arg data} is missing column{?s} {.var {missing_cols}}.",
+        call = call
       )
     }
-    pn <- as.partynode(c5.node(treestr, indvars, cuts, vars), from = 1L)
-  }
-  if (is.default) {
-    if (is.na(wspot)) {
-      p <- dim(mf)[2]
-      dat1 <- data.frame(
-        "(fitted)" = fitted_node(pn, data = mf),
-        "(response)" = mf[, p],
-        check.names = FALSE
-      )
-    } else {
-      p <- dim(mf)[2] - 1
-      dat1 <- data.frame(
-        "(fitted)" = fitted_node(pn, data = mf),
-        "(response)" = mf[, p],
-        "(weights)" = model.weights(mf),
-        check.names = FALSE
-      )
-    }
-    fn = as.formula(paste("y ~ ", paste(obj$pred, collapse = " + "), sep = ""))
-    g7 <- party(pn, data = mf[0L, ], fitted = dat1, terms = terms(fn))
-  } else {
-    p1 <- all.vars(attr(obj$Terms, "predvars"))[attr(obj$Terms, "response")]
-    if (is.na(p1)) {
-      cli_abort("Error in Response.", call = error_call)
-    }
-
-    C5.0_fitted <- function(p1) {
-      ret <- as.data.frame(matrix(nrow = NROW(mf), ncol = 0))
-      ret[["(fitted)"]] <- fitted_node(pn, data = mf)
-      ret[["(response)"]] <- mf[, p1]
-      ret[["(weights)"]] <- model.weights(mf)
-      ret
-    }
-    fitted <- C5.0_fitted(p1)
-    g7 <-
-      party(
-        pn,
-        data = mf[0L, , drop = FALSE],
-        fitted = fitted,
-        terms = obj$Terms,
-        info = list(method = "C5.0")
-      )
+    x <- as.data.frame(data)[obj$predictors]
   }
 
-  class(g7) <- c("constparty", class(g7))
-  g7
+  # Built from symbols so that names that are not syntactic can be used
+  rhs <- Reduce(
+    function(lhs, term) call("+", lhs, term),
+    lapply(obj$predictors, as.name)
+  )
+  fn <- as.formula(call("~", quote(y), rhs), env = globalenv())
+  list(x = x, y = y, y_name = "y", weights = weights, terms = terms(fn))
+}
+
+# `expr` gets part of the training set by evaluating the model call again
+c50_training_data <- function(expr, call) {
+  res <- rlang::try_fetch(expr, error = function(cnd) {
+    cli_abort(
+      c(
+        "The training set could not be found.",
+        "i" = "Use the {.arg data} argument to supply the data."
+      ),
+      parent = cnd,
+      call = call
+    )
+  })
+  if (is.null(res)) {
+    cli_abort(
+      c(
+        "The training set could not be found.",
+        "i" = "Use the {.arg data} argument to supply the data."
+      ),
+      call = call
+    )
+  }
+  res
 }

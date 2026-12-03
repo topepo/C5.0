@@ -46,6 +46,7 @@ static void RDefineAtts(const RAttSpec *Spec)
   ErrMsgs = AttExIn = 0;
   LineNo = 0;
   MaxClass = ClassAtt = LabelAtt = CWtAtt = 0;
+  LiteralValues = bintrue;
 
   MaxAtt = 1 + Spec->NPred;
   if (Spec->HasWeights) {

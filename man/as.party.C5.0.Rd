@@ -4,12 +4,20 @@
 \alias{as.party.C5.0}
 \title{Convert C5.0 object to party format}
 \usage{
-\method{as.party}{C5.0}(obj, trial = 0, ...)
+\method{as.party}{C5.0}(obj, trial = 0, data = NULL, ...)
 }
 \arguments{
 \item{obj}{A \code{C5.0} class object'}
 
 \item{trial}{An integer for the specific tree to plot.}
+
+\item{data}{An optional data frame with the predictors. It is used in place
+of the training set, which is otherwise found by evaluating the model
+call again. Use it when the training set is no longer available (e.g., the
+model was fit inside of a function or was butchered). For models fit with
+the formula method, the outcome is also used if \code{data} has it. Models fit
+with \code{x} and \code{y} do not know the name of the outcome, so the result has
+no outcome data and is a plain \code{party} object.}
 
 \item{...}{Not currently used.}
 }
@@ -17,6 +25,20 @@
 A \code{party} object
 }
 \description{
-Convert C5.0 object to party format
+The tree is read from the saved model (the \code{tree} element of the fit), so
+split values have the same precision as the ones used by \code{predict()}.
+}
+\details{
+Each split of a C5.0 tree has a branch for values that are "not
+applicable". Data that come from R never take that branch (a missing
+value is passed down all of the branches by \code{predict()}), so it is not
+included in the \code{party} object.
+
+C5.0 compares numeric values to a split point after they are rounded to
+single precision. The split points in the \code{party} object are the ones that
+C5.0 prints, unless a value in the data is so close to a split point that
+the rounding changes its branch; that split then has a slightly larger
+split point (e.g., 206.0000076 and not 206) so that the data are in the
+same nodes as with \code{predict()}.
 }
 \keyword{internal}
