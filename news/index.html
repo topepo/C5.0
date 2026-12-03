@@ -52,7 +52,10 @@
 
     <div class="section level2">
 <h2 class="page-header" data-toc-text="development version" id="c50-development-version">C50 (development version)<a class="anchor" aria-label="anchor" href="#c50-development-version"></a></h2>
-</div>
+<ul><li><p><code>as.party()</code> (and thus <code><a href="https://rdrr.io/r/graphics/plot.default.html" class="external-link">plot()</a></code>) now reads the tree from the saved model and not from the printed output. This fixes models that could not be converted: ones with ordered factors (the conversion did not finish), with character predictors (rows were put in the wrong nodes), and with predictor names or factor levels that have spaces or punctuation such as <code>:</code>, <code>{</code>, or <code>}</code>. Numeric splits now send each value down the same branch as <code><a href="https://rdrr.io/r/stats/predict.html" class="external-link">predict()</a></code> does; before, a few values at a split point could go to the other branch since the printed split points are rounded.</p></li>
+<li><p><code>as.party()</code> gains a <code>data</code> argument to supply the predictors (and, for models fit with a formula, the outcome). It is for models whose training set can no longer be found from the model call, such as models that were fit inside of a function.</p></li>
+<li><p><code>as.party()</code> now gives clear errors for rule-based models and for a <code>trial</code> that is not a whole number that is zero or larger.</p></li>
+</ul></div>
     <div class="section level2">
 <h2 class="page-header" data-toc-text="1.0.1" id="c50-101">C50 1.0.1<small>2026-11-23</small><a class="anchor" aria-label="anchor" href="#c50-101"></a></h2>
 <ul><li>Fixed undefined behavior in the C code when a rule-based model is fit to an outcome with one level. The cost of a rule set was computed with an invalid value and converted to an integer outside its range, which the CRAN sanitizer checks reported (<a href="https://github.com/topepo/C5.0/issues/73" class="external-link">#73</a>).</li>
