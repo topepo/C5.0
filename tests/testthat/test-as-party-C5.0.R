@@ -213,6 +213,40 @@ test_that("c50_cut_break() matches single precision comparisons", {
   expect_identical(c50_cut_break(0), 0)
 })
 
+test_that("c50_split_break() uses the printed cut point when it can", {
+  # 206.000005 is 206 in single precision, so it goes to the lower branch
+  expect_identical(c50_split_break(206, c(180, 206, 207, NA)), 206)
+  expect_identical(
+    c50_split_break(206, c(180, 206.000005, 207)),
+    c50_cut_break(206)
+  )
+  expect_identical(c50_split_break(206, numeric(0)), 206)
+})
+
+test_that("as.party shows the cut points that C5.0 prints", {
+  dat <- make_tree_data()
+  dat$x1 <- round(dat$x1 * 100) + 4000
+
+  mod <- C5.0(y ~ ., data = dat)
+  party_obj <- as.party(mod)
+  splits <- partykit::nodeapply(
+    party_obj,
+    partykit::nodeids(party_obj),
+    partykit::split_node
+  )
+  # Whole numbers are not changed by the rounding to single precision
+  is_x1 <- vapply(
+    splits,
+    function(split) identical(split$varid, 1L),
+    logical(1)
+  )
+  breaks <- vapply(splits[is_x1], function(split) split$breaks, numeric(1))
+  nodes <- c50_tree_nodes(mod$tree)
+
+  expect_setequal(breaks, nodes$cut[nodes$type == "2" & nodes$att == "x1"])
+  expect_equal(party_leaf_counts(party_obj), saved_leaf_counts(mod))
+})
+
 # --- c50_model_frame tests ---
 
 test_that("c50_model_frame extracts data from formula model", {
