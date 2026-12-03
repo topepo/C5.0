@@ -755,6 +755,10 @@ Tree InTree(void)
     }
   } while (Delim == ' ');
 
+  if (Subset) {
+    RestoreNASubset(T);
+  }
+
   if (T->ClassDist) {
     T->Errors = T->Cases - T->ClassDist[T->Leaf];
   } else {
@@ -996,8 +1000,7 @@ Condition InCondition(void)
         C->TestValue = 1;
       } else {
         Unquoted = RemoveQuotes(PropVal);
-        C->TestValue =
-            Which(Unquoted, AttValName[C->Tested], 1, MaxAttVal[C->Tested]);
+        C->TestValue = WhichAttVal(Unquoted, C->Tested);
         if (!C->TestValue)
           Error(MODELFILE, E_MFATTVAL, Unquoted);
       }
@@ -1079,6 +1082,61 @@ String RemoveQuotes(String S)
   return Start;
 }
 
+/*************************************************************************/
+/*                                                                       */
+/* Locate a value of discrete attribute Att by its name.  Value 1  */
+/* is always named "N/A"; when the attributes come from R, a   */
+/* level can have that name too and takes precedence, since the  */
+/* cases from R never have value 1 (see LiteralValues in rc50.c)  */
+/*                                                                       */
+/*************************************************************************/
+
+DiscrValue WhichAttVal(String Name, Attribute Att)
+/*         -----------  */
+{
+  DiscrValue v = 0;
+
+  if (LiteralValues) {
+    v = Which(Name, AttValName[Att], 2, MaxAttVal[Att]);
+  }
+
+  return (v ? v : Which(Name, AttValName[Att], 1, MaxAttVal[Att]));
+}
+
+/*************************************************************************/
+/*                                                                       */
+/* The subsets of a test that was a discrete test (CompressBranches) */
+/* or that is on an ordered attribute start with one for value 1  */
+/* alone; all of the levels are in the later subsets.  If a level  */
+/* is named "N/A", WhichAttVal() has put it in both; give the first */
+/* subset back to value 1                                          */
+/*                                                                       */
+/*************************************************************************/
+
+void RestoreNASubset(Tree T)
+/*   ---------------  */
+{
+  DiscrValue Level, v;
+  Attribute Att = T->Tested;
+
+  if (!LiteralValues) {
+    return;
+  }
+
+  Level = Which("N/A", AttValName[Att], 2, MaxAttVal[Att]);
+  if (!Level || !In(Level, T->Subset[1])) {
+    return;
+  }
+
+  ForEach(v, 2, T->Forks) {
+    if (In(Level, T->Subset[v])) {
+      ResetBit(Level, T->Subset[1]);
+      SetBit(1, T->Subset[1]);
+      return;
+    }
+  }
+}
+
 Set MakeSubset(Attribute Att)
 /*  ----------  */
 {
@@ -1091,7 +1149,7 @@ Set MakeSubset(Attribute Att)
 
   for (p = PropVal; *p;) {
     p = RemoveQuotes(p);
-    b = Which(p, AttValName[Att], 1, MaxAttVal[Att]);
+    b = WhichAttVal(p, Att);
     if (!b)
       Error(MODELFILE, E_MFATTVAL, p);
     SetBit(b, S);

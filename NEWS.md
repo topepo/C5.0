@@ -6,6 +6,8 @@
 
 * `as.party()` now gives clear errors for rule-based models and for a `trial` that is not a whole number that is zero or larger.
 
+* `predict()` now gives the correct results when a predictor has a factor level named `"N/A"`. Before, the samples with that level were predicted as if the value were C5.0's "not applicable" value and not the level, for tree-based and rule-based models (#78). Models did not have this problem, so they do not need to be fit again.
+
 # C50 1.0.1
 
 * Fixed undefined behavior in the C code when a rule-based model is fit to an outcome with one level. The cost of a rule set was computed with an invalid value and converted to an integer outside its range, which the CRAN sanitizer checks reported (#73).
